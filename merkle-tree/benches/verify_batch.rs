@@ -107,5 +107,35 @@ fn bench_verify(c: &mut Criterion) {
     );
 }
 
-criterion_group!(benches, bench_compress, bench_verify);
+// Time only opening generation, excluding hashing the committed tree and verification.
+fn bench_open_geometry(c: &mut Criterion) {
+    let mut group = c.benchmark_group("open_geometry");
+    group.throughput(Throughput::Elements(OPENINGS as u64));
+    for heights in [&[32768][..], &[32768, 4096, 512, 64]] {
+        for cap_height in [0, 3] {
+            let mmcs = MerkleTreeMmcs::<u8, u8, _, _, 2, 32>::new(
+                Blake3,
+                CompressionFunctionFromHasher::new(Blake3),
+                cap_height,
+            );
+            let matrices = heights
+                .iter()
+                .map(|&height| RowMajorMatrix::new(vec![7u8; height], 1))
+                .collect();
+            let (_, data) = mmcs.commit(matrices);
+            let name = format!("{}matrices/cap{cap_height}", heights.len());
+            group.bench_function(name, |b| {
+                b.iter(|| {
+                    for k in 0..OPENINGS {
+                        let index = (k * 0x9E37_79B9 + 1) % heights[0];
+                        black_box(mmcs.open_batch(black_box(index), &data));
+                    }
+                });
+            });
+        }
+    }
+    group.finish();
+}
+
+criterion_group!(benches, bench_compress, bench_verify, bench_open_geometry);
 criterion_main!(benches);
