@@ -607,6 +607,7 @@ where
         // For each unique opening point z, we will find the largest degree bound
         // for that point, and precompute 1/(z - X) for the largest subgroup (in bitrev order).
         let inv_denoms = compute_inverse_denominators(&mats_and_points, &coset);
+        drop(coset);
 
         // Precompute adjusted barycentric weights once per opening point.
         // adjusted[i] = 1/(z - x_i) - 1/z, reused across all matrices opened at z.
@@ -669,6 +670,9 @@ where
             })
             .collect_vec();
 
+        // The interpolation weights are no longer needed during reduction or FRI.
+        drop(adjusted_weights);
+
         // Describe the transcript before running it.
         //
         // Every number comes from the parameters and the matrices this prover holds.
@@ -730,6 +734,11 @@ where
         // for each `f`, all opening points `zeta`. The sum is weighted by powers of the challenge alpha.
         let mut reduced_openings: [_; 33] = core::array::from_fn(|_| None);
 
+        // Scratch is local to this opening; no challenge-dependent state is cached
+        // across proofs. Retain capacity across matrices of different shapes.
+        let mut offset_alpha_powers = Vec::new();
+        let mut mat_compressed = Vec::new();
+
         for ((mats, points), openings_for_round) in
             mats_and_points.iter().zip(all_opened_values.iter())
         {
@@ -751,19 +760,24 @@ where
                 // `alpha^num_reduced[log_height]` (see below). Scaling the powers of alpha by
                 // that offset folds the weight into the compression.
                 let first_alpha_pow_offset = alpha.exp_u64(num_reduced[log_height] as u64);
-                let offset_alpha_powers = packed_alpha_powers
-                    [..mat.width().div_ceil(Val::Packing::WIDTH)]
-                    .iter()
-                    .map(|&power| power * first_alpha_pow_offset)
-                    .collect_vec();
+                offset_alpha_powers.clear();
+                offset_alpha_powers.extend(
+                    packed_alpha_powers[..mat.width().div_ceil(Val::Packing::WIDTH)]
+                        .iter()
+                        .map(|&power| power * first_alpha_pow_offset),
+                );
 
                 // Treating our matrix M as the evaluations of functions f_0, f_1, ...
                 // Compute the evaluations of `first_alpha_pow_offset * Mred(x)` where
                 // `Mred(x) = f_0(x) + alpha*f_1(x) + ...`
-                let mat_compressed = debug_span!("compress mat").in_scope(|| {
-                    // This will be reused for all points z which M is opened at so we collect into a vector.
-                    mat.rowwise_packed_dot_product::<Challenge>(&offset_alpha_powers)
-                        .collect::<Vec<_>>()
+                debug_span!("compress mat").in_scope(|| {
+                    // Reuse the output allocation across matrices, and overwrite
+                    // every row before consuming it at any opening point.
+                    mat_compressed.resize(mat.height(), Challenge::ZERO);
+                    mat_compressed
+                        .par_iter_mut()
+                        .zip(mat.rowwise_packed_dot_product::<Challenge>(&offset_alpha_powers))
+                        .for_each(|(out, value)| *out = value);
                 });
 
                 for (point_index, (&point, openings)) in
@@ -811,6 +825,12 @@ where
                 }
             }
         }
+
+        // Release opening-only allocations before the FRI driver allocates its layers.
+        drop(mat_compressed);
+        drop(offset_alpha_powers);
+        drop(packed_alpha_powers);
+        drop(inv_denoms);
 
         // It remains to prove that all evaluation vectors in reduced_openings correspond to
         // low degree functions.
