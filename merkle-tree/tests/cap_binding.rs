@@ -185,3 +185,46 @@ fn cap_binding_preserves_caps_that_already_include_every_matrix() {
     assert_eq!(commitment.num_roots(), 4);
     assert_eq!(mmcs.open_batch(0, &data).opening_proof.len(), 4);
 }
+
+#[test]
+fn binary_prover_boundary_matches_verifier_schedule() {
+    // Ragged, duplicate, reversed and single-height batches, including a
+    // one-row tree. Every requested cap is compared against the unchanged
+    // verifier planner, including requests beyond the root-to-leaf depth.
+    for heights in [
+        &[1][..],
+        &[3],
+        &[7, 4, 2, 1],
+        &[1, 2, 4, 7],
+        &[9, 5, 5, 3],
+        &[17, 9, 3],
+        &[53, 27, 7],
+        &[64, 8, 8],
+    ] {
+        let max_height = *heights.iter().max().unwrap();
+        let inputs = matrices(heights);
+        let dims: Vec<_> = inputs.iter().map(Matrix::dimensions).collect();
+        let (_, reference) = mmcs::<2>(0).commit(inputs.clone());
+        let depth = reference.num_layers() - 1;
+        for requested in (0..=depth + 1).chain([usize::MAX]) {
+            let mmcs = mmcs::<2>(requested);
+            let schedule = mmcs.proof_arity_schedule(&dims).unwrap();
+            let (cap, data) = mmcs.commit(inputs.clone());
+            assert_eq!(cap, reference.cap(depth - schedule.len()));
+            let indices = [max_height - 1, 0, max_height / 2, max_height - 1];
+            let (values, proof) = mmcs.open_multi_batch(&indices, &data);
+            mmcs.verify_multi_batch(&cap, &dims, &indices, &values, &proof)
+                .unwrap();
+            let paths = mmcs
+                .restore_and_recompute_paths(&dims, &indices, &values, &proof)
+                .unwrap();
+            for (&index, path) in indices.iter().zip(paths) {
+                let opening = mmcs.open_batch(index, &data);
+                assert_eq!(opening.opening_proof.len(), schedule.len());
+                assert_eq!(opening.opening_proof, path.siblings);
+                mmcs.verify_batch(&cap, &dims, index, (&opening).into())
+                    .unwrap();
+            }
+        }
+    }
+}

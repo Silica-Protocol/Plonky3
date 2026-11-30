@@ -304,7 +304,8 @@ mod babybear_fri_pcs {
     fn matrices_opened_at_up_to_three_points() {
         for (pcs, challenger) in [get_pcs(1), get_pcs_high_arity(1)] {
             let mut rng = seeded_rng();
-            let domains_and_mats = [(4, 5), (4, 3), (3, 2), (4, 1)]
+            // Cross SIMD packing boundaries and shrink/grow both scratch lengths.
+            let domains_and_mats = [(4, 17), (4, 3), (3, 9), (4, 33)]
                 .map(|(log_degree, width)| {
                     let degree = 1 << log_degree;
                     (

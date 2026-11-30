@@ -368,6 +368,21 @@ impl<P, PW, H, C, const N: usize, const DIGEST_ELEMS: usize>
         PW: PackedValue,
         M: Matrix<P::Value>,
     {
+        // Binary trees cannot need a bridge step: every valid height lies on
+        // the halving ladder. Derive the same boundary without allocating or
+        // sorting a schedule. Keep validation even for restored prover data.
+        if N == 2 {
+            let heights = prover_data.leaves.iter().map(Matrix::height);
+            let max_height = validate_commit_reachable_heights(heights.clone())
+                .expect("committed matrices have valid heights");
+            let min_height = heights.min().expect("No committed matrices?");
+            let total_levels = log2_ceil_usize(max_height);
+            let last_injection_level = total_levels - log2_ceil_usize(min_height);
+            let proof_levels =
+                (total_levels - self.cap_height.min(total_levels)).max(last_injection_level);
+            return (total_levels - proof_levels, proof_levels);
+        }
+
         let dimensions: Vec<_> = prover_data.leaves.iter().map(Matrix::dimensions).collect();
         let (schedule, proof_levels) = self
             .arity_schedule_and_proof_levels(&dimensions)
