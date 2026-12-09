@@ -304,36 +304,58 @@ where
             && PW::WIDTH == 8
             && self.cap_height == 0
             && !indices.is_empty()
-            && dimensions.first().is_some_and(|d| d.height >= 2 && d.height.is_power_of_two())
-            && dimensions.iter().all(|d| d.height == dimensions[0].height && d.width > 0)
+            && dimensions
+                .first()
+                .is_some_and(|d| d.height >= 2 && d.height.is_power_of_two())
+            && dimensions
+                .iter()
+                .all(|d| d.height == dimensions[0].height && d.width > 0)
         {
             self.check_cap_size(commit, dimensions)?;
             let verified = (|| -> Option<()> {
-                if commit.roots().len() != 1 || indices.is_empty()
-                    || indices.len() != opened_values.len() { return None; }
+                if commit.roots().len() != 1
+                    || indices.is_empty()
+                    || indices.len() != opened_values.len()
+                {
+                    return None;
+                }
                 let height = dimensions[0].height;
                 let mut unique = alloc::collections::BTreeMap::new();
                 for (&index, rows) in indices.iter().zip(opened_values) {
-                    if index >= height || rows.len() != dimensions.len()
-                        || rows.iter().zip(dimensions).any(|(row,d)|row.as_ref().len()!=d.width) {
+                    if index >= height
+                        || rows.len() != dimensions.len()
+                        || rows
+                            .iter()
+                            .zip(dimensions)
+                            .any(|(row, d)| row.as_ref().len() != d.width)
+                    {
                         return None;
                     }
-                    if let Some(old) = unique.insert(index, rows) {
-                        if old != rows { return None; }
+                    if let Some(old) = unique.insert(index, rows)
+                        && old != rows
+                    {
+                        return None;
                     }
                 }
-                let flat: Vec<Vec<P::Value>> = unique.values().map(|rows|
-                    rows.iter().flat_map(|row| row.as_ref().iter().copied()).collect()
-                ).collect();
+                let flat: Vec<Vec<P::Value>> = unique
+                    .values()
+                    .map(|rows| {
+                        rows.iter()
+                            .flat_map(|row| row.as_ref().iter().copied())
+                            .collect()
+                    })
+                    .collect();
                 let width = flat.first()?.len();
-                if width == 0 || flat.iter().any(|row|row.len()!=width) { return None; }
+                if width == 0 || flat.iter().any(|row| row.len() != width) {
+                    return None;
+                }
                 let mut hashes: Vec<[PW::Value; DIGEST_ELEMS]> = Vec::with_capacity(flat.len());
                 for chunk in flat.chunks(P::WIDTH) {
                     let digest: [PW; DIGEST_ELEMS] = self.hash.hash_iter(
-                        (0..width).map(|j|P::from_fn(|lane|chunk[lane%chunk.len()][j]))
+                        (0..width).map(|j| P::from_fn(|lane| chunk[lane % chunk.len()][j])),
                     );
                     for lane in 0..chunk.len() {
-                        hashes.push(core::array::from_fn(|j|digest[j].as_slice()[lane]));
+                        hashes.push(core::array::from_fn(|j| digest[j].as_slice()[lane]));
                     }
                 }
                 let mut nodes: Vec<_> = unique.keys().copied().zip(hashes).collect();
@@ -346,12 +368,12 @@ where
                         let parent = nodes[i].0 >> 1;
                         let mut pair = [nodes[i].1; 2];
                         for (side, child) in pair.iter_mut().enumerate() {
-                            if i < nodes.len() && nodes[i].0 == 2*parent+side {
+                            if i < nodes.len() && nodes[i].0 == 2 * parent + side {
                                 *child = nodes[i].1;
-                                i+=1;
+                                i += 1;
                             } else {
                                 *child = *proof.sibling_hashes.get(used)?;
-                                used+=1;
+                                used += 1;
                             }
                         }
                         positions.push(parent);
@@ -359,27 +381,38 @@ where
                     }
                     let mut parents = Vec::with_capacity(pairs.len());
                     for chunk in pairs.chunks(PW::WIDTH) {
-                        let input: [[PW; DIGEST_ELEMS]; N] = core::array::from_fn(|side|
-                            core::array::from_fn(|j| PW::from_fn(|lane|
-                                chunk[lane%chunk.len()][side][j]
-                            ))
-                        );
+                        let input: [[PW; DIGEST_ELEMS]; N] = core::array::from_fn(|side| {
+                            core::array::from_fn(|j| {
+                                PW::from_fn(|lane| chunk[lane % chunk.len()][side][j])
+                            })
+                        });
                         let digest: [PW; DIGEST_ELEMS] = self.compress.compress(input);
                         for lane in 0..chunk.len() {
-                            parents.push(core::array::from_fn(|j|digest[j].as_slice()[lane]));
+                            parents.push(core::array::from_fn(|j| digest[j].as_slice()[lane]));
                         }
                     }
                     nodes = positions.into_iter().zip(parents).collect();
                 }
-                if used != proof.sibling_hashes.len() || nodes.len()!=1
-                    || nodes[0].0!=0 || nodes[0].1!=commit.roots()[0] { return None; }
+                if used != proof.sibling_hashes.len()
+                    || nodes.len() != 1
+                    || nodes[0].0 != 0
+                    || nodes[0].1 != commit.roots()[0]
+                {
+                    return None;
+                }
                 Some(())
             })();
             // Keep native diagnostic errors on rejection, but never turn a packed
             // rejection into acceptance. A disagreement fails closed.
             return match verified {
                 Some(()) => Ok(()),
-                None => match self.verify_batch_pruned(commit, dimensions, indices, opened_values, proof) {
+                None => match self.verify_batch_pruned(
+                    commit,
+                    dimensions,
+                    indices,
+                    opened_values,
+                    proof,
+                ) {
                     Err(error) => Err(error),
                     Ok(()) => Err(CapMismatch),
                 },
@@ -434,7 +467,11 @@ mod tests {
         type WideCompress = TruncatedPermutation<PermWide, 2, 14, 32>;
         type WideMmcs = MerkleTreeMmcs<Packing, Packing, WideHash, WideCompress, 2, 14>;
 
-        #[cfg(all(target_arch = "x86_64", target_feature = "avx2", not(target_feature = "avx512f")))]
+        #[cfg(all(
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            not(target_feature = "avx512f")
+        ))]
         assert_eq!(<Packing as p3_field::PackedValue>::WIDTH, 8);
 
         let mut rng = SmallRng::seed_from_u64(80);
@@ -446,46 +483,84 @@ mod tests {
         ];
         let dims: Vec<_> = matrices.iter().map(|matrix| matrix.dimensions()).collect();
         let (cap, data) = mmcs.commit(matrices);
-        for indices in [
-            vec![0],
-            vec![31, 0, 7, 31, 8],
-            (0..32).collect(),
-        ] {
+        for indices in [vec![0], vec![31, 0, 7, 31, 8], (0..32).collect()] {
             let (rows, proof) = mmcs.open_multi_batch(&indices, &data);
-            assert!(mmcs.verify_batch_pruned(&cap, &dims, &indices, &rows, &proof).is_ok());
-            assert!(mmcs.verify_multi_batch(&cap, &dims, &indices, &rows, &proof).is_ok());
+            assert!(
+                mmcs.verify_batch_pruned(&cap, &dims, &indices, &rows, &proof)
+                    .is_ok()
+            );
+            assert!(
+                mmcs.verify_multi_batch(&cap, &dims, &indices, &rows, &proof)
+                    .is_ok()
+            );
 
             let mut bad_rows = rows.clone();
             bad_rows[0][0][0] += F::ONE;
-            assert!(mmcs.verify_batch_pruned(&cap, &dims, &indices, &bad_rows, &proof).is_err());
-            assert!(mmcs.verify_multi_batch(&cap, &dims, &indices, &bad_rows, &proof).is_err());
+            assert!(
+                mmcs.verify_batch_pruned(&cap, &dims, &indices, &bad_rows, &proof)
+                    .is_err()
+            );
+            assert!(
+                mmcs.verify_multi_batch(&cap, &dims, &indices, &bad_rows, &proof)
+                    .is_err()
+            );
 
             let mut wrong_width = rows.clone();
             assert!(wrong_width[0][0].pop().is_some());
-            assert!(mmcs.verify_batch_pruned(&cap, &dims, &indices, &wrong_width, &proof).is_err());
-            assert!(mmcs.verify_multi_batch(&cap, &dims, &indices, &wrong_width, &proof).is_err());
+            assert!(
+                mmcs.verify_batch_pruned(&cap, &dims, &indices, &wrong_width, &proof)
+                    .is_err()
+            );
+            assert!(
+                mmcs.verify_multi_batch(&cap, &dims, &indices, &wrong_width, &proof)
+                    .is_err()
+            );
 
             if indices.len() == 5 {
                 let mut duplicate = rows.clone();
                 duplicate[3][0][0] += F::ONE;
-                assert!(mmcs.verify_batch_pruned(&cap, &dims, &indices, &duplicate, &proof).is_err());
-                assert!(mmcs.verify_multi_batch(&cap, &dims, &indices, &duplicate, &proof).is_err());
+                assert!(
+                    mmcs.verify_batch_pruned(&cap, &dims, &indices, &duplicate, &proof)
+                        .is_err()
+                );
+                assert!(
+                    mmcs.verify_multi_batch(&cap, &dims, &indices, &duplicate, &proof)
+                        .is_err()
+                );
             }
 
             let mut extra = proof.clone();
             extra.sibling_hashes.push([F::ZERO; 14]);
-            assert!(mmcs.verify_batch_pruned(&cap, &dims, &indices, &rows, &extra).is_err());
-            assert!(mmcs.verify_multi_batch(&cap, &dims, &indices, &rows, &extra).is_err());
+            assert!(
+                mmcs.verify_batch_pruned(&cap, &dims, &indices, &rows, &extra)
+                    .is_err()
+            );
+            assert!(
+                mmcs.verify_multi_batch(&cap, &dims, &indices, &rows, &extra)
+                    .is_err()
+            );
 
             if !proof.sibling_hashes.is_empty() {
                 let mut short = proof.clone();
                 assert!(short.sibling_hashes.pop().is_some());
-                assert!(mmcs.verify_batch_pruned(&cap, &dims, &indices, &rows, &short).is_err());
-                assert!(mmcs.verify_multi_batch(&cap, &dims, &indices, &rows, &short).is_err());
+                assert!(
+                    mmcs.verify_batch_pruned(&cap, &dims, &indices, &rows, &short)
+                        .is_err()
+                );
+                assert!(
+                    mmcs.verify_multi_batch(&cap, &dims, &indices, &rows, &short)
+                        .is_err()
+                );
                 let mut corrupt = proof.clone();
                 corrupt.sibling_hashes[0][0] += F::ONE;
-                assert!(mmcs.verify_batch_pruned(&cap, &dims, &indices, &rows, &corrupt).is_err());
-                assert!(mmcs.verify_multi_batch(&cap, &dims, &indices, &rows, &corrupt).is_err());
+                assert!(
+                    mmcs.verify_batch_pruned(&cap, &dims, &indices, &rows, &corrupt)
+                        .is_err()
+                );
+                assert!(
+                    mmcs.verify_multi_batch(&cap, &dims, &indices, &rows, &corrupt)
+                        .is_err()
+                );
             }
         }
     }
